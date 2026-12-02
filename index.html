@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>눈 내리는 산장</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  /* 밤에는 어두운 청색, 낮과 결과 화면에서는 눈 덮인 밝은 색으로 바뀝니다. */
+  :root {
+    --bg: #14202e; --panel: #1d2c3d; --line: #34475c;
+    --text: #e8eff5; --muted: #93a5b8;
+    --accent: #d9a441; --accent-ink: #2a1d05; --danger: #e48a7b;
+    --serif: 'Gowun Batang', 'Nanum Myeongjo', serif;
+    --sans: 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
+  }
+  body[data-theme="day"] {
+    --bg: #eaf0f5; --panel: #fbfdff; --line: #c5d2de;
+    --text: #1a2733; --muted: #5d7084;
+    --accent: #8a5200; --accent-ink: #ffffff; --danger: #b3402f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.6; transition: background .6s, color .6s; }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 20px 16px 60px; }
+  .top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  h1 { font-family: var(--serif); font-size: 1.7rem; margin: 0; }
+  h2 { font-family: var(--serif); font-size: 1.15rem; margin: 0 0 8px; }
+  .meta span { color: var(--muted); font-size: .9rem; margin-left: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 14px; transition: background .6s, border-color .6s; }
+  .card p { margin: 6px 0; }
+  summary { cursor: pointer; font-family: var(--serif); font-weight: 700; }
+  .btn { font: inherit; font-weight: 700; background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 8px; padding: 10px 18px; cursor: pointer; }
+  .btn:disabled { opacity: .4; cursor: not-allowed; }
+  .btn.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
+  .chip { font: inherit; background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; cursor: pointer; text-align: left; }
+  .chip.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .chip:disabled { opacity: .4; cursor: not-allowed; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+  input { font: inherit; color: var(--text); background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; width: 100%; }
+  .row { display: flex; gap: 8px; }
+  .stack { display: flex; flex-direction: column; gap: 10px; }
+  .log { max-height: 240px; overflow: auto; margin-bottom: 8px; }
+  .log p { margin: 4px 0; word-break: break-word; }
+  .note { border-left: 3px solid var(--line); padding: 2px 0 2px 12px; margin: 12px 0; white-space: pre-line; }
+  .note.new { border-left-color: var(--accent); }
+  .note small { color: var(--muted); display: block; }
+  .warn { color: var(--danger); font-weight: 700; }
+  .code { font-family: var(--serif); font-size: 2.2rem; letter-spacing: .2em; margin: 4px 0; }
+  .muted { color: var(--muted); }
+  .plist { list-style: none; padding: 0; margin: 8px 0 0; }
+  .plist li { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .plist li:last-child { border-bottom: 0; }
+  .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 8px; z-index: 10; max-width: 90%; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) { body, .card { transition: none; } }
+</style>
+</head>
+<body data-theme="night">
+<div class="wrap" id="app"></div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+(function () {
+  const socket = io();
+  const app = document.getElementById('app');
+  const LS = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+    del(k) { try { localStorage.removeItem(k); } catch (e) {} },
+  };
+
+  let state = null, lastKey = '', phaseKey = '';
+  let pick = { targetId: null, slotId: null };
+  let voteTarget = null;
+  let chatDraft = '';
+
+  // 화면 조각을 안전하게 만드는 도우미 (닉네임이나 채팅에 특수문자가 있어도 안전해요)
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (k === 'class') el.className = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (v === true) el.setAttribute(k, '');
+      else if (v !== false && v != null) el.setAttribute(k, v);
+    }
+    for (const kid of kids.flat()) {
+      if (kid == null || kid === false) continue;
+      el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    }
+    return el;
+  }
+
+  function toast(msg) {
+    const t = h('div', { class: 'toast', role: 'status' }, msg);
+    document.body.append(t);
+    setTimeout(() => t.remove(), 2800);
+  }
+
+  const send = (ev, data) => socket.emit(ev, data, (res) => { if (res && !res.ok) toast(res.error); });
+
+  /* ---------- 공통 조각 ---------- */
+  function header() {
+    const s = state;
+    const phaseName = { LOBBY: '대기실', NIGHT: '밤', DAY: '낮', VOTE: '투표', RESULT: '결과' }[s.phase];
+    const sub = (s.phase === 'NIGHT' || s.phase === 'DAY') ? `${s.turn}/${s.totalTurns}일차 ${phaseName}` : phaseName;
+    return h('header', { class: 'top' },
+      h('h1', null, '눈 내리는 산장'),
+      h('div', { class: 'meta' }, h('span', null, `방 ${s.code}`), h('span', null, sub)));
+  }
+
+  function introCard(open) {
+    return h('details', { class: 'card', open: open }, h('summary', null, '사건 개요'), h('p', null, state.intro));
+  }
+
+  function roleCard() {
+    const r = state.roles.find((x) => x.id === state.me.role);
+    return h('section', { class: 'card' },
+      h('h2', null, `나는 ${r.name}`),
+      h('p', null, r.desc),
+      state.me.isCulprit ? h('p', { class: 'warn' }, '당신이 범인입니다. 조사하면서 의심이 다른 사람에게 향하게 만드세요.') : null);
+  }
+
+  function notesCard() {
+    const clues = state.me.clues;
+    if (!clues.length) return null;
+    return h('section', { class: 'card' },
+      h('h2', null, '내 조사 기록'),
+      clues.slice().reverse().map((c) =>
+        h('div', { class: 'note' + (c.turn === state.turn ? ' new' : '') },
+          h('small', null, `${c.turn}일차 ${c.targetName}의 ${c.slotName}`), c.text)));
+  }
+
+  function chatLines() {
+    return state.chat.map((m) => h('p', null, h('b', null, m.name + ' '), m.text));
+  }
+  function updateChat() {
+    const log = document.getElementById('chatLog');
+    if (!log) return;
+    log.replaceChildren(...chatLines());
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function chatCard() {
+    const input = h('input', {
+      id: 'chatInput', maxlength: 200, placeholder: '메시지를 입력하세요', autocomplete: 'off', value: chatDraft,
+      oninput: (e) => { chatDraft = e.target.value; },
+    });
+    const sendChat = () => {
+      const t = chatDraft.trim();
+      if (!t) return;
+      socket.emit('chat:send', { text: t });
+      chatDraft = ''; input.value = '';
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) sendChat(); });
+    return h('section', { class: 'card' },
+      h('h2', null, '토론'),
+      h('div', { class: 'log', id: 'chatLog' }, chatLines()),
+      h('div', { class: 'row' }, input, h('button', { class: 'btn', onclick: sendChat }, '보내기')));
+  }
+
+  /* ---------- 화면들 ---------- */
+  function renderHome() {
+    document.body.dataset.theme = 'night';
+    const nameIn = h('input', { maxlength: 10, placeholder: '닉네임 (최대 10자)', value: LS.get('alibi_name') || '', autocomplete: 'off' });
+    const codeIn = h('input', { maxlength: 4, placeholder: '방 코드 4자리', autocapitalize: 'characters', autocomplete: 'off' });
+    const go = (ev, extra) => {
+      const name = nameIn.value.trim();
+      if (!name) { toast('닉네임을 입력하세요.'); return; }
+      LS.set('alibi_name', name);
+      socket.emit(ev, Object.assign({ name }, extra), (res) => {
+        if (!res || !res.ok) { toast(res ? res.error : '연결에 문제가 있어요.'); return; }
+        LS.set('alibi_code', res.code); LS.set('alibi_token', res.token);
+      });
+    };
+    app.replaceChildren(
+      h('header', { class: 'top' }, h('h1', null, '눈 내리는 산장')),
+      h('section', { class: 'card stack' },
+        h('p', null, '폭설로 고립된 산장에서 가수 하윤이 숨졌습니다. 네 사람 중 한 명이 범인이에요.'),
+        nameIn,
+        h('button', { class: 'btn', onclick: () => go('room:create', {}) }, '방 만들기')),
+      h('section', { class: 'card stack' },
+        h('h2', null, '친구가 만든 방에 들어가기'),
+        codeIn,
+        h('button', { class: 'btn ghost', onclick: () => go('room:join', { code: codeIn.value }) }, '입장하기')));
+  }
+
+  function lobbyView() {
+    const s = state, me = s.me, isHost = s.hostId === me.id;
+    const ready = s.players.length === s.maxPlayers && s.players.every((p) => p.picked);
+    return h('div', null,
+      introCard(true),
+      h('section', { class: 'card' },
+        h('p', { class: 'muted' }, '친구들에게 이 코드를 알려주세요'),
+        h('div', { class: 'code' }, s.code),
+        h('ul', { class: 'plist' }, s.players.map((p) =>
+          h('li', null,
+            h('span', null, p.name + (p.id === me.id ? ' (나)' : '') + (p.id === s.hostId ? ' 방장' : '')),
+            h('span', { class: 'muted' }, !p.connected ? '연결 끊김' : p.picked ? '직업 선택함' : '고르는 중'))))),
+      h('section', { class: 'card' },
+        h('h2', null, '직업 고르기'),
+        h('p', { class: 'muted' }, '누가 어떤 직업을 골랐는지는 다른 사람에게 보이지 않아요.'),
+        h('div', { class: 'stack' }, s.roles.map((r) => {
+          const mine = me.role === r.id;
+          const taken = s.takenRoles.includes(r.id) && !mine;
+          return h('button', { class: 'chip' + (mine ? ' on' : ''), disabled: taken, onclick: () => send('role:pick', { role: r.id }) },
+            h('b', null, r.name + (taken ? ' (선택됨)' : '')), h('br'), h('span', { class: 'muted' }, r.desc));
+        }))),
+      isHost
+        ? h('button', { class: 'btn', disabled: !ready, onclick: () => send('game:start') }, ready ? '게임 시작' : `${s.maxPlayers}명이 모두 고르면 시작할 수 있어요`)
+        : h('p', { class: 'muted' }, '방장이 시작하길 기다리는 중이에요.'));
+  }
+
+  function nightView() {
+    const s = state, me = s.me;
+    let body;
+    if (me.submitted) {
+      const n = s.players.filter((p) => p.submitted).length;
+      body = h('section', { class: 'card' }, h('h2', null, '조사를 마쳤어요'),
+        h('p', null, `다른 사람들을 기다리는 중이에요. (${n}/${s.players.length})`));
+    } else {
+      const others = s.players.filter((p) => p.id !== me.id);
+      const done = (tid, slot) => me.clues.some((c) => c.targetId === tid && c.slotName === slot.name);
+      body = h('section', { class: 'card' },
+        h('h2', null, '오늘 밤, 누구의 무엇을 조사할까요?'),
+        h('div', { class: 'chips' }, others.map((p) =>
+          h('button', { class: 'chip' + (pick.targetId === p.id ? ' on' : ''), onclick: () => { pick = { targetId: p.id, slotId: null }; render(); } }, p.name))),
+        h('div', { class: 'chips' }, s.slots.map((sl) => {
+          const used = pick.targetId ? done(pick.targetId, sl) : false;
+          return h('button', { class: 'chip' + (pick.slotId === sl.id ? ' on' : ''), disabled: !pick.targetId || used,
+            onclick: () => { pick.slotId = sl.id; render(); } }, sl.name + (used ? ' (조사함)' : ''));
+        })),
+        h('button', { class: 'btn', disabled: !(pick.targetId && pick.slotId),
+          onclick: () => send('night:submit', { targetId: pick.targetId, slotId: pick.slotId }) }, '조사하기'));
+    }
+    return h('div', null, roleCard(), body, notesCard(), introCard(false));
+  }
+
+  function dayView() {
+    const s = state, me = s.me;
+    const n = s.players.filter((p) => p.ready).length;
+    const label = me.ready ? '준비 취소' : (s.turn < s.totalTurns ? '토론 끝, 다음 밤으로' : '토론 끝, 투표하러 가기');
+    return h('div', null,
+      roleCard(), notesCard(), chatCard(),
+      h('section', { class: 'card' },
+        h('button', { class: 'btn', onclick: () => send('day:ready') }, label),
+        h('p', { class: 'muted' }, `${n}/${s.players.length}명이 준비했어요. 모두 준비하면 넘어가요.`)),
+      introCard(false));
+  }
+
+  function voteView() {
+    const s = state, me = s.me;
+    const others = s.players.filter((p) => p.id !== me.id);
+    const n = s.players.filter((p) => p.voted).length;
+    const box = me.vote !== null
+      ? h('section', { class: 'card' }, h('h2', null, '투표했어요'), h('p', null, `다른 사람들을 기다리는 중이에요. (${n}/${s.players.length})`))
+      : h('section', { class: 'card' },
+          h('h2', null, '범인은 누구일까요?'),
+          h('div', { class: 'chips' }, others.map((p) =>
+            h('button', { class: 'chip' + (voteTarget === p.id ? ' on' : ''), onclick: () => { voteTarget = p.id; render(); } }, p.name))),
+          h('button', { class: 'btn', disabled: !voteTarget, onclick: () => send('vote:submit', { targetId: voteTarget }) }, '이 사람을 지목하기'));
+    return h('div', null, box, roleCard(), notesCard(), chatCard());
+  }
+
+  function resultView() {
+    const r = state.result, me = state.me;
+    const iWin = me.isCulprit ? !r.caught : r.caught;
+    return h('div', null,
+      h('section', { class: 'card' },
+        h('h2', null, r.caught ? '범인이 붙잡혔어요' : (r.tie ? '의견이 갈려 범인이 빠져나갔어요' : '엉뚱한 사람을 지목했어요')),
+        h('p', null, `범인은 ${r.culpritName} (${r.players.find((p) => p.id === r.culpritId).roleName})였습니다.`),
+        h('p', { class: 'warn' }, iWin ? '당신의 승리입니다.' : '당신의 패배입니다.')),
+      h('section', { class: 'card' },
+        h('h2', null, '모두의 정체와 투표'),
+        h('ul', { class: 'plist' }, r.players.map((p) =>
+          h('li', null, h('span', null, `${p.name} (${p.roleName})`), h('span', { class: 'muted' }, `${p.votes}표 받음, ${p.votedFor} 지목`))))),
+      chatCard(),
+      h('button', { class: 'btn ghost', onclick: () => { LS.del('alibi_code'); LS.del('alibi_token'); location.reload(); } }, '처음 화면으로'));
+  }
+
+  /* ---------- 그리기 ---------- */
+  function render() {
+    if (!state) { renderHome(); return; }
+    const pk = state.phase + state.turn;
+    if (pk !== phaseKey) { phaseKey = pk; pick = { targetId: null, slotId: null }; voteTarget = null; }
+    document.body.dataset.theme = (state.phase === 'DAY' || state.phase === 'RESULT') ? 'day' : 'night';
+    const hadFocus = document.activeElement && document.activeElement.id === 'chatInput';
+    const view = { LOBBY: lobbyView, NIGHT: nightView, DAY: dayView, VOTE: voteView, RESULT: resultView }[state.phase]();
+    app.replaceChildren(header(), view);
+    if (hadFocus) { const i = document.getElementById('chatInput'); if (i) i.focus(); }
+    const log = document.getElementById('chatLog');
+    if (log) log.scrollTop = log.scrollHeight;
+  }
+
+  socket.on('state', (s) => {
+    const prev = state;
+    state = s;
+    const key = JSON.stringify(Object.assign({}, s, { chat: 0 }));
+    if (prev && key === lastKey) { updateChat(); return; } // 채팅만 바뀌었으면 입력창을 건드리지 않음
+    lastKey = key;
+    render();
+  });
+
+  socket.on('connect', () => {
+    const code = LS.get('alibi_code'), token = LS.get('alibi_token'), name = LS.get('alibi_name');
+    if (code && token) {
+      socket.emit('room:join', { code, token, name }, (res) => {
+        if (!res || !res.ok) {
+          LS.del('alibi_code'); LS.del('alibi_token');
+          state = null; lastKey = ''; render();
+          toast('이전 방이 사라졌어요.');
+        }
+      });
+    }
+  });
+  socket.on('disconnect', () => toast('연결이 끊겼어요. 다시 연결하는 중...'));
+
+  render();
+})();
+</script>
+</body>
+</html>
